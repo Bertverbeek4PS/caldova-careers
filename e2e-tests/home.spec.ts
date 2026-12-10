@@ -27,6 +27,82 @@ test.describe('Open roles listing', () => {
         await expect(page.getByTestId('apply-form')).toBeVisible();
     });
 
+    test('filters by department or location and resets the list', async ({ page }) => {
+        await page.goto('/');
+        const cards = page.getByTestId('role-card');
+        const visibleCards = page.locator('[data-testid="role-card"]:visible');
+        const department = page.getByRole('combobox', { name: 'Department' });
+        const location = page.getByRole('combobox', { name: 'Location' });
+        const allJobs = await cards.evaluateAll((elements) => elements.map((card) => ({
+            id: card.getAttribute('data-job-id'),
+            department: card.getAttribute('data-department'),
+            location: card.querySelector('[data-testid="role-location"]')?.textContent?.trim(),
+        })));
+        const visibleIds = async () => visibleCards.evaluateAll((elements) =>
+            elements.map((card) => card.getAttribute('data-job-id')),
+        );
+        const idsMatching = (predicate: (job: typeof allJobs[number]) => boolean) =>
+            allJobs.filter(predicate).map((job) => job.id);
+
+        expect(await department.locator('option').allTextContents()).toEqual([
+            'All departments',
+            ...[...new Set(allJobs.map((job) => job.department!))].sort((a, b) => a.localeCompare(b)),
+        ]);
+        expect(await location.locator('option').allTextContents()).toEqual([
+            'All locations',
+            ...[...new Set(allJobs.map((job) => job.location!))].sort((a, b) => a.localeCompare(b)),
+        ]);
+
+        await test.step('filter by department', async () => {
+            await department.selectOption('Technology');
+            await expect(visibleCards).toHaveCount(idsMatching((job) => job.department === 'Technology').length);
+            expect(await visibleIds()).toEqual(idsMatching((job) => job.department === 'Technology'));
+        });
+
+        await test.step('combine selections using OR', async () => {
+            await location.selectOption('Woodinville, WA, USA');
+            const expected = idsMatching((job) =>
+                job.department === 'Technology' || job.location === 'Woodinville, WA, USA',
+            );
+            await expect(visibleCards).toHaveCount(expected.length);
+            expect(await visibleIds()).toEqual(expected);
+        });
+
+        await test.step('filter by location alone', async () => {
+            await department.selectOption('');
+            const expected = idsMatching((job) => job.location === 'Woodinville, WA, USA');
+            await expect(visibleCards).toHaveCount(expected.length);
+            expect(await visibleIds()).toEqual(expected);
+        });
+
+        await test.step('reset both filters', async () => {
+            await department.selectOption('Technology');
+            await page.getByTestId('filter-reset').click();
+            await expect(department).toHaveValue('');
+            await expect(location).toHaveValue('');
+            await expect(visibleCards).toHaveCount(expectedRoleCount);
+            expect(await visibleIds()).toEqual(allJobs.map((job) => job.id));
+        });
+    });
+
+    test('shows an empty state for an unavailable filter value and can reset', async ({ page }) => {
+        await page.goto('/');
+        const department = page.getByRole('combobox', { name: 'Department' });
+        // Available options all match a posting, so simulate a stale option.
+        await department.evaluate((select: HTMLSelectElement) => {
+            select.add(new Option('Unavailable department', 'Unavailable department'));
+        });
+        await department.selectOption('Unavailable department');
+        await expect(page.getByTestId('roles-grid')).toBeHidden();
+        await expect(page.getByTestId('empty-state')).toBeVisible();
+        await expect(page.getByTestId('empty-state-text')).toHaveText(
+            'No roles match your filters. Try another selection or reset the filters.',
+        );
+        await page.getByTestId('filter-reset').click();
+        await expect(page.getByTestId('empty-state')).toBeHidden();
+        await expect(page.locator('[data-testid="role-card"]:visible')).toHaveCount(expectedRoleCount);
+    });
+
     for (const { title, location } of [
         { title: 'Senior Frontend Engineer', location: 'Remote (US & Canada)' },
         { title: 'Financial Analyst', location: 'Woodinville, WA, USA' },
